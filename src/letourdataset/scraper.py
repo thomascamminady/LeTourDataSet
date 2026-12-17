@@ -243,6 +243,11 @@ class Scraper:
         df_stages["End"] = df_stages["Stage"].apply(
             lambda x: x.split(":")[1].split(">")[1].strip()
         )
+        # 2022 lists the transfer from Denmark as a second 'Stage 1'
+        is_transfer = (df_stages["Start"] == "Transfert") & (
+            df_stages["End"] == "Transfert"
+        )
+        df_stages = df_stages[~is_transfer].reset_index(drop=True)
         df_stages.drop(columns="Stage", inplace=True)
         df_stages.rename(columns={"Stage number": "Stages"}, inplace=True)
         df_stages = df_stages[["Year", "TotalTDFDistance", "Stages", "Start", "End"]]
@@ -275,7 +280,8 @@ class Scraper:
         cols = [col for col in df_jersey_wearers.columns if "jersey" in col.lower()]
         # Convert the columns that contains 'jersey' in their names to string
         df_jersey_wearers[cols] = df_jersey_wearers[cols].astype(str)
-        return df_jersey_wearers
+        # The 2022 transfer day repeats stage 1; the first row is the real one
+        return df_jersey_wearers.drop_duplicates("Stages", keep="first")
 
     def _add_bib_number(self, soup: Tag, df_rankings: pd.DataFrame) -> pd.DataFrame:
         # Manually add the bib numbers because they are not in the rankings table
@@ -373,7 +379,9 @@ class Scraper:
         ) as session:
             tasks = []
             for stage_number in stages_numbers:
-                for ranking_type_name, ranking_type_idx in self._ranking_types.items():
+                general_url = f"{ranking_link}?stage={stage_number}&type=itg"
+                tasks.append(self._fetch(session, general_url, semaphore))
+                for ranking_type_idx in self._ranking_types.values():
                     ranking_url = (
                         f"{ranking_link}?stage={stage_number}&type={ranking_type_idx}"
                     )
@@ -382,14 +390,25 @@ class Scraper:
             # Execute all requests concurrently (bounded by the semaphore)
             responses = await asyncio.gather(*tasks)
 
-            response_idx = 0
+            pages = iter(responses)
+            first_stage = min(stages_numbers, default=None)
             for stage_number in stages_numbers:
+                general_html = next(pages)
                 for ranking_type_name, ranking_type_idx in self._ranking_types.items():
-                    rank_html = responses[response_idx]
-                    response_idx += 1
-                    rankings = self._parse_ranking_rows(
-                        rank_html, stage_number, ranking_type_name, ranking_type_idx
+                    rank_html = next(pages)
+                    # On the opening stage the individual ranking and the
+                    # overall standings are legitimately the same table.
+                    is_opening_result = (
+                        ranking_type_idx == "ite" and stage_number == first_stage
                     )
+                    if not is_opening_result and self._is_same_table(
+                        rank_html, general_html
+                    ):
+                        rankings = []
+                    else:
+                        rankings = self._parse_ranking_rows(
+                            rank_html, stage_number, ranking_type_name, ranking_type_idx
+                        )
                     if not rankings:
                         logging.info(
                             "No ranking for %s on stage %s (URL: %s).",
@@ -401,6 +420,29 @@ class Scraper:
                     stages.append(rankings)
 
         return pd.DataFrame(list(chain.from_iterable(stages)))
+
+    @staticmethod
+    def _is_same_table(rank_html: str, general_html: str) -> bool:
+        """Whether a ranking page shows the overall standings instead.
+
+        When a stage has no ranking of the requested type, the site serves
+        the overall standings after that stage. Most team time trials, for
+        example, have no individual ranking and would otherwise be recorded
+        with every rider's cumulative race time.
+        """
+
+        def rows(html: str) -> list[tuple[str, ...]]:
+            table = BeautifulSoup(html, "html.parser").find(
+                "table", {"class": "rankingTable rtable js-extend-target"}
+            )
+            if not isinstance(table, Tag):
+                return []
+            cells = (row.find_all("td") for row in table.find_all("tr"))
+            # Rank, rider, team and time identify a row
+            return [tuple(c.text.strip() for c in cols[:4]) for cols in cells if cols]
+
+        general_rows = rows(general_html)
+        return bool(general_rows) and rows(rank_html) == general_rows
 
     @staticmethod
     def _parse_ranking_rows(
@@ -419,6 +461,12 @@ class Scraper:
         rows = ranking_table.find_all("tr")
         if len(rows) <= 2:
             # Just a header, or a header plus a single placeholder row
+            return []
+        header = {cell.text.strip() for cell in rows[0].find_all("th")}
+        if (ranking_type_idx in ("ipe", "ime") and "Times" in header) or (
+            ranking_type_idx == "ete" and "Rider" in header
+        ):
+            # An individual time table served in place of a missing ranking
             return []
 
         rankings: list[dict[str, Any]] = []
@@ -549,7 +597,8 @@ class Scraper:
             # Remainder of df_all_rankings.columns : 'Stages', 'Ranking type', 'CheckpointRank', 'Rider', 'Team', 'Times', 'Points', 'Gap', 'B', 'P', 'Rank', 'Checkpoint'
             df["Year"] = year
             df["Distance (km)"] = distance
-            df["Number of stages"] = len(df_stages)
+            # Stages with joint winners take up two rows
+            df["Number of stages"] = df_stages["Stages"].nunique()
 
             df["ResultType"] = "time"
             df.loc[df["Year"].isin(null_years), "ResultType"] = "no-results"
@@ -580,12 +629,17 @@ class Scraper:
             df.loc[non_time, "TotalSeconds"] = 0
             df.loc[non_time, "GapSeconds"] = 0
 
-            if year in [2006, 1997]:
-                tmp = df[df["Year"] == year].reset_index()
-                ts = tmp["TotalSeconds"].to_numpy().copy()
-                gs = tmp["GapSeconds"].to_numpy()
-                ts[1:] = ts[0] + gs[1:]
-                df.loc[df["Year"] == year, "TotalSeconds"] = ts
+            # The source gives the 2006 winner his own total time as the gap
+            leader = pd.to_numeric(df["Rank"], errors="coerce") == 1
+            df.loc[leader, "GapSeconds"] = 0
+
+        if year in [1997, 2006]:
+            # The final classification of these editions prints the gap
+            # instead of the total time from some rank onwards. The stage
+            # rankings are not affected.
+            total = df_rankings["TotalSeconds"].to_numpy().copy()
+            total[1:] = total[0] + df_rankings["GapSeconds"].to_numpy()[1:]
+            df_rankings["TotalSeconds"] = total
 
         df_rankings.sort_values(["Year", "Rank"], axis=0, ascending=True, inplace=True)
         df_rankings = df_rankings.reset_index(drop=True)
@@ -642,8 +696,4 @@ class Scraper:
                 )
                 return 0
 
-        if (mode == "Gap") and val > 180000:
-            # Gaps above 50 hours are parsing artefacts on the source pages
-            logging.debug("Ignoring implausible %s value '%s'.", mode, text)
-            return 0
         return val
