@@ -19,6 +19,10 @@ DEFAULT_HEADERS: dict[str, str] = {
 }
 REQUEST_TIMEOUT_SECONDS = 30
 MAX_CONCURRENT_REQUESTS = 10
+# How far time bonuses can lower the leader's time in the standings over one
+# stage. Team time trials that only counted for bonuses did so by seconds
+# (1967 stage 5.2, 1977 stage 7.2); a stage result is hours shorter.
+STANDINGS_BONUS_MARGIN_SECONDS = 600
 
 # Editions for which the source site reports a total distance of 0 km.
 # The official route totals are used instead, keyed by (is_women, year).
@@ -50,7 +54,27 @@ def parse_stage_number(stage_str: str, year: int) -> int | float | None:
             return None
 
 
+def _stage_order(stage_number: float | None) -> float:
+    """Sort key for stage numbers; unparsed ones go last."""
+    if stage_number is None or pd.isna(stage_number):
+        return float("inf")
+    return float(stage_number)
+
+
 class Scraper:
+    # Stage rankings to scrape, keyed by the name written to the CSV. The
+    # general classifications have the same codes ending in "g" instead of
+    # "e"; only the individual one ("itg") is fetched, to detect pages that
+    # show it in place of a missing stage ranking.
+    _ranking_types: dict[str, str] = {
+        "Individual (Stage)": "ite",
+        "Points (Stage)": "ipe",
+        "Climber (Stage)": "ime",
+        "Youth (Stage)": "ije",
+        "Combative (Stage)": "ice",
+        "Team (Stage)": "ete",
+    }
+
     def __init__(
         self,
         history_page: str = "https://www.letour.fr/en/history",
@@ -72,20 +96,6 @@ class Scraper:
             self._prefix = "https://www.letour.fr"
             self._is_women = False
         self._links: list[str] = self._get_urls(history_page, self._headers)
-        self._ranking_types = {
-            # "Individual (General)": "itg",
-            "Individual (Stage)": "ite",
-            # "Points (General)": "ipg",
-            "Points (Stage)": "ipe",
-            # "Climber (General)": "img",
-            "Climber (Stage)": "ime",
-            # "Youth (General)": "ijg",
-            "Youth (Stage)": "ije",
-            # "Combative (General)": "icg",
-            "Combative (Stage)": "ice",
-            # "Team (General)": "etg",
-            "Team (Stage)": "ete",
-        }
 
     def _get_urls(self, history_page: str, headers: dict[str, str]) -> list[str]:
         response = requests.get(
@@ -391,58 +401,106 @@ class Scraper:
             responses = await asyncio.gather(*tasks)
 
             pages = iter(responses)
-            first_stage = min(stages_numbers, default=None)
-            for stage_number in stages_numbers:
-                general_html = next(pages)
-                for ranking_type_name, ranking_type_idx in self._ranking_types.items():
-                    rank_html = next(pages)
-                    # On the opening stage the individual ranking and the
-                    # overall standings are legitimately the same table.
-                    is_opening_result = (
-                        ranking_type_idx == "ite" and stage_number == first_stage
+            fetched = [
+                (
+                    stage_number,
+                    self._table_rows(next(pages)),
+                    [next(pages) for _ in self._ranking_types],
+                )
+                for stage_number in stages_numbers
+            ]
+
+        # The leader's time in the most recent real standings. Stages are
+        # taken by number because the stage menu is not always in race order
+        # (1987 lists stage 16 first).
+        previous_leader: int | None = None
+        for stage_number, general_rows, rank_pages in sorted(
+            fetched, key=lambda item: _stage_order(item[0])
+        ):
+            standings_are_real = bool(general_rows)
+            for (ranking_type_name, ranking_type_idx), rank_html in zip(
+                self._ranking_types.items(), rank_pages
+            ):
+                rows = self._table_rows(rank_html)
+                if self._shows_standings(
+                    ranking_type_idx, rows, general_rows, previous_leader
+                ):
+                    rankings = []
+                else:
+                    if rows and rows == general_rows and previous_leader is not None:
+                        # The standings page shows this stage's result
+                        standings_are_real = False
+                    rankings = self._parse_ranking_rows(
+                        rank_html, stage_number, ranking_type_name, ranking_type_idx
                     )
-                    if not is_opening_result and self._is_same_table(
-                        rank_html, general_html
-                    ):
-                        rankings = []
-                    else:
-                        rankings = self._parse_ranking_rows(
-                            rank_html, stage_number, ranking_type_name, ranking_type_idx
-                        )
-                    if not rankings:
-                        logging.info(
-                            "No ranking for %s on stage %s (URL: %s).",
-                            ranking_type_name,
-                            stage_number,
-                            ranking_link,
-                        )
-                        continue
-                    stages.append(rankings)
+                if not rankings:
+                    logging.info(
+                        "No ranking for %s on stage %s (URL: %s).",
+                        ranking_type_name,
+                        stage_number,
+                        ranking_link,
+                    )
+                    continue
+                stages.append(rankings)
+            if standings_are_real:
+                previous_leader = self._leader_seconds(general_rows)
 
         return pd.DataFrame(list(chain.from_iterable(stages)))
 
     @staticmethod
-    def _is_same_table(rank_html: str, general_html: str) -> bool:
-        """Whether a ranking page shows the overall standings instead.
+    def _shows_standings(
+        ranking_type_idx: str,
+        rows: list[tuple[str, ...]],
+        general_rows: list[tuple[str, ...]],
+        previous_leader: int | None,
+    ) -> bool:
+        """Whether a ranking page shows the overall standings in place of a
+        ranking that does not exist for the stage.
+
+        Only the individual stage result can legitimately be the same table
+        as the standings: on the opening stage, and on stages for which the
+        site shows the stage result as the standings (1956 stage 4, 1966
+        stages 20 to 22.1). The standings' times grow from stage to stage,
+        less any time bonuses, so a table whose leader is well ahead of the
+        leader of the previous standings is a stage result. A leader without
+        a time (0 seconds) cannot be told apart and counts as the standings.
+        """
+        if not general_rows or rows != general_rows:
+            return False
+        if ranking_type_idx != "ite":
+            return True
+        if previous_leader is None:
+            # The opening stage
+            return False
+        leader = Scraper._leader_seconds(rows)
+        return leader == 0 or (
+            leader >= previous_leader - STANDINGS_BONUS_MARGIN_SECONDS
+        )
+
+    @staticmethod
+    def _leader_seconds(rows: list[tuple[str, ...]]) -> int:
+        """The first row's time in seconds, 0 if it has none."""
+        if not rows or len(rows[0]) < 4:
+            return 0
+        return Scraper._get_seconds(rows[0][3], "Total")
+
+    @staticmethod
+    def _table_rows(html: str) -> list[tuple[str, ...]]:
+        """The rank, rider, team and time cells of each row of a ranking page.
 
         When a stage has no ranking of the requested type, the site serves
-        the overall standings after that stage. Most team time trials, for
-        example, have no individual ranking and would otherwise be recorded
-        with every rider's cumulative race time.
+        the overall standings after that stage instead. Comparing these rows
+        with those of the standings page detects that: most team time trials,
+        for example, have no individual ranking and would otherwise be
+        recorded with every rider's cumulative race time.
         """
-
-        def rows(html: str) -> list[tuple[str, ...]]:
-            table = BeautifulSoup(html, "html.parser").find(
-                "table", {"class": "rankingTable rtable js-extend-target"}
-            )
-            if not isinstance(table, Tag):
-                return []
-            cells = (row.find_all("td") for row in table.find_all("tr"))
-            # Rank, rider, team and time identify a row
-            return [tuple(c.text.strip() for c in cols[:4]) for cols in cells if cols]
-
-        general_rows = rows(general_html)
-        return bool(general_rows) and rows(rank_html) == general_rows
+        table = BeautifulSoup(html, "html.parser").find(
+            "table", {"class": "rankingTable rtable js-extend-target"}
+        )
+        if not isinstance(table, Tag):
+            return []
+        cells = (row.find_all("td") for row in table.find_all("tr"))
+        return [tuple(c.text.strip() for c in cols[:4]) for cols in cells if cols]
 
     @staticmethod
     def _parse_ranking_rows(
@@ -459,9 +517,11 @@ class Scraper:
         if not isinstance(ranking_table, Tag):
             return []
         rows = ranking_table.find_all("tr")
-        if len(rows) <= 2:
-            # Just a header, or a header plus a single placeholder row
+        if not rows:
             return []
+        # A single row is a real result: since 2003 the combativity award
+        # goes to one rider per stage. Placeholder rows have too few cells
+        # and are skipped below.
         header = {cell.text.strip() for cell in rows[0].find_all("th")}
         if (ranking_type_idx in ("ipe", "ime") and "Times" in header) or (
             ranking_type_idx == "ete" and "Rider" in header
@@ -633,7 +693,7 @@ class Scraper:
             leader = pd.to_numeric(df["Rank"], errors="coerce") == 1
             df.loc[leader, "GapSeconds"] = 0
 
-        if year in [1997, 2006]:
+        if year in [1997, 2006] and not df_rankings.empty:
             # The final classification of these editions prints the gap
             # instead of the total time from some rank onwards. The stage
             # rankings are not affected.

@@ -24,8 +24,9 @@ file and against pure formatting changes (`11.0` vs `11`):
 
 ## When it runs
 
--   On pull requests that modify files in `data/**/*.csv`
--   On pushes to `main`/`master` that modify files in `data/**/*.csv`
+-   On pull requests that modify files in `data/**/*.csv` or `data/**/*.csv.gz`
+-   On pushes to `main`/`master` that modify files in `data/**/*.csv` or
+    `data/**/*.csv.gz` (the gzipped stage rankings)
 -   Locally via `make check-csv` (and as an informational step of `make update`)
 
 ## Fixing genuinely wrong data

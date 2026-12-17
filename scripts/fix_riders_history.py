@@ -5,7 +5,9 @@ source site does not yet publish a final GC table on the year page.
 
 ⚠️  This is a stopgap: the reconstruction sums per-stage times and
 therefore ignores time bonuses and penalties, and it can only rank
-riders who appear in every stage classification. Once the official GC
+riders who appear in every stage classification. It is refused when a
+stage has no individual ranking, as most team time trials do, because
+that stage's times would be missing from the sums. Once the official GC
 appears on letour.fr / letourfemmes.fr, a regular `make update`
 replaces the reconstructed rows with official data (commit that
 replacement with a '[data-fix]' marker).
@@ -43,11 +45,19 @@ def lookup_total_distance(stages_file: Path, year: int) -> int:
     return int(distances.iloc[0])
 
 
+def lookup_stage_numbers(stages_file: Path, year: int) -> set[float]:
+    """The stage numbers of the edition from the stages file."""
+    if not stages_file.exists():
+        return set()
+    stages = pd.read_csv(stages_file, low_memory=False)
+    return {float(stage) for stage in stages.loc[stages["Year"] == year, "Stages"]}
+
+
 def fix_riders_history_file(data_dir: Path, competition: str) -> bool:
     """Reconstruct the newest edition's GC if it is missing. Returns True
     when the riders history file was updated."""
     riders_file = data_dir / f"{competition}_Riders_History.csv"
-    all_rankings_file = data_dir / f"{competition}_All_Rankings_History.csv"
+    all_rankings_file = data_dir / f"{competition}_All_Rankings_History.csv.gz"
     stages_file = data_dir / f"{competition}_Stages_History.csv"
 
     if not riders_file.exists() or not all_rankings_file.exists():
@@ -82,9 +92,25 @@ def fix_riders_history_file(data_dir: Path, competition: str) -> bool:
     ]
 
     if individual_data.empty:
+        print(f"⚠️  {competition}: No individual stage data found for {latest_year_all}")
+        return False
+
+    stage_numbers = lookup_stage_numbers(stages_file, latest_year_all)
+    if not stage_numbers:
         print(
-            f"⚠️  {competition}: No individual stage data found for "
-            f"{latest_year_all}"
+            f"⚠️  {competition}: No stages listed for {latest_year_all}; "
+            "cannot tell whether every stage has an individual ranking. "
+            "Not reconstructing."
+        )
+        return False
+    ranked = {float(stage) for stage in individual_data["Stages"]}
+    unranked = sorted(stage_numbers - ranked)
+    if unranked:
+        listed = ", ".join(f"{stage:g}" for stage in unranked)
+        print(
+            f"⚠️  {competition}: No individual ranking for stage(s) {listed} "
+            f"of {latest_year_all} (a team time trial?); summing the other "
+            "stages would leave those times out. Not reconstructing."
         )
         return False
 

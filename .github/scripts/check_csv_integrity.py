@@ -22,7 +22,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
-from io import StringIO
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -67,11 +67,11 @@ def data_fix_authorized(base_ref: str) -> bool:
 
 
 def get_csv_files_in_data() -> list[Path]:
-    """Get all CSV files in the data/ directory and subdirectories."""
+    """Get all CSV files, plain or gzipped, in data/ and its subdirectories."""
     data_dir = Path("data")
     if not data_dir.exists():
         return []
-    return sorted(data_dir.glob("**/*.csv"))
+    return sorted([*data_dir.glob("**/*.csv"), *data_dir.glob("**/*.csv.gz")])
 
 
 def _canonical(value: Any) -> str:
@@ -105,14 +105,16 @@ def check_csv_integrity(csv_file: Path, base_ref: str) -> tuple[bool, str]:
     show = subprocess.run(
         ["git", "show", f"{base_ref}:{csv_file.as_posix()}"],
         capture_output=True,
-        text=True,
     )
     if show.returncode != 0:
         # File doesn't exist in the base ref (new file)
         return True, f"✅ {csv_file}: new file"
 
+    compression = "gzip" if csv_file.suffix == ".gz" else None
     try:
-        old_df = pd.read_csv(StringIO(show.stdout), low_memory=False)
+        old_df = pd.read_csv(
+            BytesIO(show.stdout), compression=compression, low_memory=False
+        )
         new_df = pd.read_csv(csv_file, low_memory=False)
     except Exception as e:
         return False, f"❌ {csv_file}: error reading CSV: {e}"

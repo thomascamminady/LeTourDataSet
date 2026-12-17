@@ -9,6 +9,7 @@ This script downloads and processes historical data for both the Tour de France
 import asyncio
 from pathlib import Path
 
+from letourdataset.postprocessor import write_csv
 from letourdataset.scraper import Scraper
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -28,14 +29,14 @@ async def main() -> None:
     df_stages, df_rankings, df_all_rankings = await scraper.run()
     df_rankings.to_csv(men_folder / "TDF_Riders_History.csv", index=False)
     df_stages.to_csv(men_folder / "TDF_Stages_History.csv", index=False)
-    df_all_rankings.to_csv(men_folder / "TDF_All_Rankings_History.csv", index=False)
+    write_csv(df_all_rankings, men_folder / "TDF_All_Rankings_History.csv.gz")
 
     print("Downloading Tour de France Femmes (Women's) historical data...")
     scraper = Scraper(history_page="https://www.letourfemmes.fr/en/history")
     df_stages, df_rankings, df_all_rankings = await scraper.run()
     df_rankings.to_csv(women_folder / "TDFF_Riders_History.csv", index=False)
     df_stages.to_csv(women_folder / "TDFF_Stages_History.csv", index=False)
-    df_all_rankings.to_csv(women_folder / "TDFF_All_Rankings_History.csv", index=False)
+    write_csv(df_all_rankings, women_folder / "TDFF_All_Rankings_History.csv.gz")
 
     print("Data download and processing completed!")
 

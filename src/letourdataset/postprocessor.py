@@ -43,6 +43,16 @@ ALL_RANKINGS_SPEC = FileSpec(
 )
 
 
+def write_csv(df: pd.DataFrame, path: Path) -> None:
+    """Write a data file; a '.gz' suffix compresses it.
+
+    The gzip header's timestamp is fixed, so rewriting unchanged data gives
+    the same bytes and git sees no change.
+    """
+    compression = {"method": "gzip", "mtime": 0} if path.suffix == ".gz" else None
+    df.to_csv(path, index=False, compression=compression)
+
+
 def _format_stage_number(value: float) -> int | float | None:
     if pd.isna(value):
         return None
@@ -107,7 +117,7 @@ class DataPostProcessor:
                 .reset_index(drop=True)
             )
 
-        df.to_csv(file_path, index=False)
+        write_csv(df, file_path)
         logger.info(
             "✅ Processed %s: %d rows, sorted by %s",
             file_path.name,
@@ -122,7 +132,7 @@ class DataPostProcessor:
         file_specs = {
             "{}_Riders_History.csv": RIDERS_SPEC,
             "{}_Stages_History.csv": STAGES_SPEC,
-            "{}_All_Rankings_History.csv": ALL_RANKINGS_SPEC,
+            "{}_All_Rankings_History.csv.gz": ALL_RANKINGS_SPEC,
         }
 
         failures: list[str] = []

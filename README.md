@@ -2,7 +2,7 @@
   <img src="logo.png" alt="Le Tour de France Data Set Logo" width="350"/>
 </div>
 
-Every cyclist and stage of the Tour de France in four CSV files.
+Every cyclist and stage of the Tour de France in six CSV files.
 
 **🟡 Explore the data live: [camminady.dev/LeTourDataSet](https://camminady.dev/LeTourDataSet/)** — interactive charts and a rider lookup, reading these CSVs directly.
 
@@ -25,6 +25,10 @@ df_men_stages = pd.read_csv("https://raw.githubusercontent.com/thomascamminady/L
 # Women's Tour de France data
 df_women_riders = pd.read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_Riders_History.csv")
 df_women_stages = pd.read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_Stages_History.csv")
+
+# Stage rankings of every classification (gzipped; pandas unpacks them)
+df_men_rankings = pd.read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/men/TDF_All_Rankings_History.csv.gz")
+df_women_rankings = pd.read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_All_Rankings_History.csv.gz")
 ```
 
 ![Distance and winner average pace](https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/plots/TDF_Distance_And_Pace.png)
@@ -43,6 +47,10 @@ df_men_stages <- read_csv("https://raw.githubusercontent.com/thomascamminady/LeT
 # Women's Tour de France data
 df_women_riders <- read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_Riders_History.csv")
 df_women_stages <- read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_Stages_History.csv")
+
+# Stage rankings of every classification (gzipped; readr unpacks them)
+df_men_rankings <- read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/men/TDF_All_Rankings_History.csv.gz")
+df_women_rankings <- read_csv("https://raw.githubusercontent.com/thomascamminady/LeTourDataSet/master/data/women/TDFF_All_Rankings_History.csv.gz")
 ```
 
 ## Data Structure
@@ -50,21 +58,22 @@ df_women_stages <- read_csv("https://raw.githubusercontent.com/thomascamminady/L
 ```
 data/
 ├── men/                    # Men's Tour de France data
-│   ├── TDF_Riders_History.csv    # one row per rider and edition (final GC)
-│   └── TDF_Stages_History.csv    # one row per stage
+│   ├── TDF_Riders_History.csv          # one row per rider and edition (final GC)
+│   ├── TDF_Stages_History.csv          # one row per stage
+│   └── TDF_All_Rankings_History.csv.gz # one row per rider (or team), stage and classification
 ├── women/                  # Women's Tour de France data
 │   ├── TDFF_Riders_History.csv
-│   └── TDFF_Stages_History.csv
+│   ├── TDFF_Stages_History.csv
+│   └── TDFF_All_Rankings_History.csv.gz
 └── plots/                  # Generated visualizations
     ├── TDF_Distance_And_Pace.png
     └── TDFF_Distance_And_Pace.png
 ```
 
-Running the update pipeline additionally produces
-`TDF_All_Rankings_History.csv` / `TDFF_All_Rankings_History.csv`
-(per-stage rankings for every classification). These files are large and
-are **not** committed to the repository; run `make update` to generate
-them locally.
+The stage rankings are gzipped because the men's file is about 50 MB
+uncompressed. pandas and readr read the `.csv.gz` files directly, also
+from the URLs above; see [Stage rankings](#stage-rankings) for what they
+contain.
 
 ### Notes on the data
 
@@ -102,6 +111,9 @@ source itself:
     reproduces them rather than renumbering. Affected years run from 1909 to
     2012; 1985, 2006 and 2009 miss four or five ranks each. See
     [#3](https://github.com/thomascamminady/LeTourDataSet/issues/3).
+-   **1993** lists Ramon Gonzalez-Arrieta (rank 32) at `153h 54' 09''`,
+    almost 58 hours behind the winner, between riders who finished about
+    an hour down. The value is kept verbatim.
 -   **1981** gives Bernard Hinault `91h 34' 14''`, which implies about
     41 kph and disagrees with other sources; letour.fr still serves that
     value, so it is kept verbatim. See

@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - 'data/**/*.csv'
+      - 'data/**/*.csv.gz'
   push:
     branches:
       - main
       - master
     paths:
       - 'data/**/*.csv'
+      - 'data/**/*.csv.gz'
 
 jobs:
   check-csv-integrity:

@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from letourdataset.postprocessor import (
+    ALL_RANKINGS_SPEC,
     RIDERS_SPEC,
     STAGES_SPEC,
     DataPostProcessor,
@@ -98,3 +99,18 @@ def test_filespec_defaults() -> None:
     spec = FileSpec(sort_columns=("Year",))
     assert spec.integer_columns == ()
     assert spec.stage_number_columns == ()
+
+
+def test_gzipped_file_is_reproducible(tmp_path: Path) -> None:
+    # The committed rankings files are gzipped; rewriting unchanged data
+    # must not change the bytes, or git would see a change on every update.
+    path = tmp_path / "rankings.csv.gz"
+    pd.DataFrame({"Year": [2025, 2024], "Stages": [1, 2], "Rank": [1, 1]}).to_csv(
+        path, index=False
+    )
+    DataPostProcessor().process_file(path, ALL_RANKINGS_SPEC)
+    first = path.read_bytes()
+    assert first[:2] == b"\x1f\x8b", "not gzip"
+    DataPostProcessor().process_file(path, ALL_RANKINGS_SPEC)
+    assert path.read_bytes() == first
+    assert pd.read_csv(path)["Year"].tolist() == [2024, 2025]
